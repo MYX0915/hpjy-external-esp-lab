@@ -1,0 +1,95 @@
+{
+  "target": "wgprojectm.exe",
+  "version": "1.39.13.16220",
+  "gworld_rva": 2294552,
+  "gworld_va": 284892817152,
+  "_slot_va": 5790795864,
+  "uworld": {
+    "PersistentLevel": 184,
+    "Levels": null
+  },
+  "ulevel": {
+    "Actors": 160
+  },
+  "actor": {
+    "Origin": null,
+    "Health": null,
+    "HealthMax": null,
+    "Team": null,
+    "Dead": null,
+    "Mesh": 1616,
+    "RootComponent": 616
+  },
+  "camera": {
+    "PCOwner_from_LocalPlayer": 48,
+    "Manager_from_PC": 1672,
+    "Cache": 1600,
+    "POV_Location": 1616,
+    "POV_Rotation": 1640,
+    "POV_FOV": 1664,
+    "LocalPlayer_from_PC": 1624,
+    "FOV_degrees": 103
+  },
+  "local_pawn": {
+    "Pawn_from_PC": 1640,
+    "Pawn_from_PC_alt1": 1496,
+    "Pawn_from_PC_alt2": 1512,
+    "Pawn_from_PC_alt3": 14048,
+    "Position": 384,
+    "Mesh": 1632,
+    "Position_note": "pawn+0x180 = (x,y,z) 世界坐标（脚底）；mesh+0x1B0 同值（z 略低）"
+  },
+  "uobject": {
+    "VtableOffset": 0,
+    "FlagsOffset": 8,
+    "IndexOffset": 12,
+    "ClassOffset": 16,
+    "NameOffset": 24,
+    "NameNumberOffset": 28,
+    "OuterOffset": 32,
+    "HeaderSize": 40
+  },
+  "fname": {
+    "Note": "游戏内名字表：记录=[qword][int32 table_idx][ASCII name][补 0 到 8 字节]；table_idx = 2 × UE FName 索引",
+    "TableIdxToUeIdx": 2,
+    "TableBaseHint": 14602240
+  },
+  "character": {
+    "Mesh": 1632,
+    "CharacterMovement": 1624,
+    "CapsuleComponent": 1632,
+    "Controller": 1536,
+    "_note": "本版本实测：ACharacter 的 Mesh 在 pawn+0x660（SDK 是 +0x650）；Controller 在 pawn+0x610"
+  },
+  "scenecomponent": {
+    "ComponentToWorld": 496
+  },
+  "_evidence": {
+    "actor.RootComponent": "2026-12-13: 642090 候选对象中 5294 个满足 Mesh/CharacterMovement/Capsule 三连指针全部指向真 UObject；这些对象的 +0x268 也指向对象表内对象",
+    "uobject.*": "全量枚举时用作严格判据，通过率 574629/642090（vtable∈rdata、flags<0x80000000、index/name 索引在合理域、class 为 8 对齐堆指针）",
+    "fname.*": "name_lookup 实测：STExtraPlayerCharacter→ue 86391→class 0x1C1DAA00 命中对象；本局 BPPlayerController_TrainingMode_C nameIdx=656042 通过 dump_names 反查到类",
+    "camera.PCOwner_from_LocalPlayer": "LocalPlayer(0x57B1A280)+0x30 -> PC(0x7C970000)，实读 PC 对象头 cls=0x421CB76D00，nameIdx=656042=BPPlayerController_TrainingMode_C",
+    "camera.Manager_from_PC": "PC+0x688 -> 0x75330010，对象头 vt=0x152DB51B0 flags=0x48 cls=0x166738200 nameIdx=532738；与上一局同类（同 vt/nameIdx）",
+    "camera.Cache": "mgr+0x640 起是完整 FCameraCacheEntry：ts 每帧递增（1362→1365, 2671…），POV 在 +0x10",
+    "camera.POV_*": "mgr+0x650 loc / +0x668 rot(pitch,yaw,roll°) / +0x680 fov；2026-12-15 用户在训练场拖动视角，实测 rot 从 (-1.81,-0.21) → (-1.10,-8.55) → (-4.19,9.79)，随拖动变化 → 相机确认",
+    "local_pawn.Pawn_from_PC": "PC+0x668 -> 0x77300000，类 BP_TrainPlayerPawn_C（cls=0x47856700, nameIdx 656040）；同值也出现在 PC+0x5D8/+0x5E8/+0x36E0",
+    "local_pawn.Position": "pawn+0x180 = (357232.3,462190.0,2185.3)，相机高度约 +97（眼高），第三人在身后约 2.2m → 与 FOV/第三人称相机一致",
+    "local_pawn.Mesh": "pawn+0x660 -> 0x131F55580 = SkeletalMeshComponentBudgeted；mesh+0x1B0 与 pawn+0x180 同值"
+  },
+  "camera_unverified": {
+    "_note": "SDK 原始数值（按本版本整体有位移，差约 +0x10~+0x30），仅供参考",
+    "Pawn::Controller": 1536,
+    "PlayerController::PlayerCameraManager": 1624,
+    "PlayerController::Pawn": 1488,
+    "PlayerCameraManager::PCOwner": 1480,
+    "PlayerCameraManager::CameraCache": 1600,
+    "CameraCacheEntry.POV": 16,
+    "POV.Location": 0,
+    "POV.Rotation": 24,
+    "POV.FOV": 48,
+    "POV_absolute.Location": 1616,
+    "POV_absolute.Rotation": 1640,
+    "POV_absolute.FOV": 1664
+  },
+  "_note": "2026-12-15：相机链路已打通并实测（POV rot 随视角拖动变化）；本地 Pawn 与位置字段已确认；仅写入实测值。"
+}

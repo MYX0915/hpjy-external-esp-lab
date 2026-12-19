@@ -1,0 +1,324 @@
+/* ================= manual map (reflective DLL injection) ================= */
+typedef struct _MMMOD { U64 base; WCHAR name[64]; } MMMOD;
+static MMMOD g_mmmods[300];
+static ULONG g_mmn = 0;
+
+static BOOLEAN MMStrEqI(PCSTR a, PCSTR b)
+{
+    while (*a && *b) {
+        CHAR ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return FALSE;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static BOOLEAN MMWStrEqI(PWCH a, PCSTR b)
+{
+    while (*a && *b) {
+        WCHAR ca = *a++;
+        CHAR cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return FALSE;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static VOID MMEnumModules(PEPROCESS proc)
+{
+    KAPC_STATE apc; PPEB peb; ULONG n = 0;
+    KeStackAttachProcess(proc, &apc);
+    peb = (PPEB)PsGetProcessPeb(proc);
+    if (peb) {
+        PVOID ldr = *(PVOID*)((PUCHAR)peb + 0x18);
+        if (ldr) {
+            LIST_ENTRY* head = (LIST_ENTRY*)((PUCHAR)ldr + 0x10);
+            LIST_ENTRY* cur;
+            for (cur = head->Flink; cur != head && cur && n < 300; cur = cur->Flink) {
+                PUCHAR e = (PUCHAR)cur;
+                USHORT len = *(USHORT*)(e + 0x58);
+                PWCH buf = *(PWCH*)(e + 0x60);
+                ULONG cl;
+                if (!buf || !len) continue;
+                cl = len / 2; if (cl > 63) cl = 63;
+                { ULONG i; for (i = 0; i < cl; i++) g_mmmods[n].name[i] = buf[i]; }
+                g_mmmods[n].name[cl] = 0;
+                g_mmmods[n].base = *(U64*)(e + 0x30);
+                n++;
+            }
+        }
+    }
+    KeUnstackDetachProcess(&apc);
+    g_mmn = n;
+}
+
+static U64 MMModBase(PCSTR asciiName)
+{
+    ULONG i;
+    for (i = 0; i < g_mmn; i++)
+        if (MMWStrEqI(g_mmmods[i].name, asciiName)) return g_mmmods[i].base;
+    return 0;
+}
+
+static U64 MMResolveExport(U64 modBase, PCSTR funcName, int depth)
+{
+    PUCHAR m = (PUCHAR)(ULONG_PTR)modBase;
+    LONG pe; PUCHAR opt; ULONG expRva, expSz, numNames, funcs, names, ords;
+    if (!modBase) return 0;
+    pe = *(LONG*)(m + 0x3C);
+    opt = m + pe + 24;
+    expRva = *(ULONG*)(opt + 112 + 0);
+    expSz = *(ULONG*)(opt + 112 + 4);
+    if (!expRva) return 0;
+    numNames = *(ULONG*)(m + expRva + 0x18);
+    funcs = *(ULONG*)(m + expRva + 0x1C);
+    names = *(ULONG*)(m + expRva + 0x20);
+    ords = *(ULONG*)(m + expRva + 0x24);
+    {
+        ULONG i;
+        for (i = 0; i < numNames; i++) {
+            ULONG nRva = *(ULONG*)(m + names + i * 4);
+            PCSTR nm = (PCSTR)(m + nRva);
+            if (!MMStrEqI(nm, funcName)) continue;
+            {
+                USHORT o = *(USHORT*)(m + ords + i * 2);
+                ULONG fRva = *(ULONG*)(m + funcs + o * 4);
+                if (!fRva) return 0;
+                if (fRva >= expRva && fRva < expRva + expSz) {
+                    PCSTR fwd = (PCSTR)(m + fRva);
+                    CHAR dll[64]; ULONG k = 0, k0;
+                    while (fwd[k] && fwd[k] != '.' && k < 63) { dll[k] = fwd[k]; k++; }
+                    k0 = k;
+                    dll[k] = 0;
+                    {
+                        BOOLEAN hasDot = FALSE; ULONG j;
+                        for (j = 0; j < k0; j++) if (dll[j] == '.') hasDot = TRUE;
+                        if (!hasDot && k0 < 60) {
+                            dll[k0++] = '.'; dll[k0++] = 'd'; dll[k0++] = 'l'; dll[k0++] = 'l'; dll[k0] = 0;
+                        }
+                    }
+                    if (depth > 4) return 0;
+                    return MMResolveExport(MMModBase(dll), fwd[k] == '.' ? fwd + k + 1 : fwd + k, depth + 1);
+                }
+                return modBase + fRva;
+            }
+        }
+    }
+    return 0;
+}
+
+static ULONG MMStub(PUCHAR out, U64 cbVA, U64 entryVA)
+{
+    ULONG c = 0, loopStart = 0, jzAt = 0, ebAt;
+    out[c++] = 0x53;                      /* push rbx */
+    out[c++] = 0x56;                      /* push rsi */
+    out[c++] = 0x57;                      /* push rdi */
+    out[c++] = 0x41; out[c++] = 0x54;     /* push r12 */
+    out[c++] = 0x48; out[c++] = 0x83; out[c++] = 0xEC; out[c++] = 0x28; /* sub rsp,0x28 */
+    out[c++] = 0x48; out[c++] = 0x89; out[c++] = 0xCB; /* mov rbx,rcx */
+    if (cbVA) {
+        out[c++] = 0x48; out[c++] = 0xBE; *(U64*)(out + c) = cbVA; c += 8; /* mov rsi,imm64 */
+        loopStart = c;
+        out[c++] = 0x48; out[c++] = 0x8B; out[c++] = 0x06;   /* mov rax,[rsi] */
+        out[c++] = 0x48; out[c++] = 0x85; out[c++] = 0xC0;   /* test rax,rax */
+        out[c++] = 0x0F; out[c++] = 0x84; jzAt = c; c += 4;   /* jz done */
+        out[c++] = 0x48; out[c++] = 0x89; out[c++] = 0xD9;   /* mov rcx,rbx */
+        out[c++] = 0xBA; *(ULONG*)(out + c) = 1; c += 4;      /* mov edx,1 */
+        out[c++] = 0x45; out[c++] = 0x31; out[c++] = 0xC0;   /* xor r8d,r8d */
+        out[c++] = 0xFF; out[c++] = 0xD0;                     /* call rax */
+        out[c++] = 0x48; out[c++] = 0x83; out[c++] = 0xC6; out[c++] = 0x08; /* add rsi,8 */
+        ebAt = c; out[c++] = 0xEB; out[c++] = 0;
+        out[ebAt + 1] = (UCHAR)(loopStart - (ebAt + 2));
+        *(ULONG*)(out + jzAt) = (ULONG)(c - (jzAt + 4));
+    }
+    out[c++] = 0x48; out[c++] = 0x89; out[c++] = 0xD9;   /* mov rcx,rbx */
+    out[c++] = 0xBA; *(ULONG*)(out + c) = 1; c += 4;      /* mov edx,1 */
+    out[c++] = 0x45; out[c++] = 0x31; out[c++] = 0xC0;   /* xor r8d,r8d */
+    out[c++] = 0x48; out[c++] = 0xB8; *(U64*)(out + c) = entryVA; c += 8; /* mov rax,entry */
+    out[c++] = 0x48; out[c++] = 0x83; out[c++] = 0xC4; out[c++] = 0x28; /* add rsp,0x28 */
+    out[c++] = 0x41; out[c++] = 0x5C;   /* pop r12 */
+    out[c++] = 0x5F;                    /* pop rdi */
+    out[c++] = 0x5E;                    /* pop rsi */
+    out[c++] = 0x5B;                    /* pop rbx */
+    out[c++] = 0xFF; out[c++] = 0xE0;   /* jmp rax */
+    return c;
+}
+
+static VOID ManualMapDll(PEPROCESS proc, const UCHAR* s, ULONG n)
+{
+    CHAR path[512]; ULONG pl = 0;
+    WCHAR wpath[600];
+    PVOID fbuf = NULL; ULONG flen = 0;
+    U64 pbase = 0;
+    UCHAR *b;
+    LONG pe; USHORT nsec, optsz; PUCHAR opt;
+    ULONG sizeImage, sizeHdr, entryRva, secOff, i;
+    U64 imageBase;
+
+    /* decode hex path */
+    {
+        ULONG k = 0;
+        while (k < n && pl < sizeof(path) - 1) {
+            CHAR ch = (CHAR)s[k];
+            int hi, lo;
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') { k++; continue; }
+            hi = HexNibInj(ch);
+            if (hi < 0 || k + 1 >= n) break;
+            lo = HexNibInj((CHAR)s[k + 1]);
+            if (lo < 0) break;
+            path[pl++] = (CHAR)((hi << 4) | lo);
+            k += 2;
+        }
+    }
+    path[pl] = 0;
+    if (!pl) { K("[mmap] empty path\n"); return; }
+    wpath[0] = '\\'; wpath[1] = '?'; wpath[2] = '?'; wpath[3] = '\\';
+    for (i = 0; i <= pl; i++) wpath[4 + i] = (WCHAR)path[i];
+
+    fbuf = ExAllocatePool2(POOL_FLAG_NON_PAGED, 4 * 1024 * 1024, 'mmpa');
+    if (!fbuf) { K("[mmap] alloc fail\n"); return; }
+    {
+        NTSTATUS st = ReadFileAllPath(wpath, fbuf, 4 * 1024 * 1024, &flen);
+        if (!NT_SUCCESS(st) || flen < 0x1000) {
+            KF("[mmap] read fail st=0x%X len=%lu\n", (ULONG)st, flen);
+            ExFreePoolWithTag(fbuf, 'mmpa');
+            return;
+        }
+    }
+    b = (UCHAR*)fbuf;
+    if (*(USHORT*)b != 0x5A4D) { K("[mmap] bad MZ\n"); ExFreePoolWithTag(fbuf, 'mmpa'); return; }
+    pe = *(LONG*)(b + 0x3C);
+    if (pe <= 0 || pe + 0x100 > (LONG)flen || *(ULONG*)(b + pe) != 0x00004550) { K("[mmap] bad PE\n"); ExFreePoolWithTag(fbuf, 'mmpa'); return; }
+    nsec = *(USHORT*)(b + pe + 6);
+    optsz = *(USHORT*)(b + pe + 20);
+    opt = b + pe + 24;
+    if (*(USHORT*)opt != 0x20B) { K("[mmap] not PE32+\n"); ExFreePoolWithTag(fbuf, 'mmpa'); return; }
+    entryRva = *(ULONG*)(opt + 16);
+    imageBase = *(U64*)(opt + 24);
+    sizeImage = *(ULONG*)(opt + 56);
+    sizeHdr = *(ULONG*)(opt + 60);
+    if (!sizeImage || sizeImage > 64 * 1024 * 1024 || entryRva >= sizeImage) { K("[mmap] bad size\n"); ExFreePoolWithTag(fbuf, 'mmpa'); return; }
+    secOff = pe + 24 + optsz;
+    KF("[mmap] file=%lu sizeImage=0x%X sections=%lu entry=0x%X\n", flen, sizeImage, nsec, entryRva);
+
+    MMEnumModules(proc);
+    KF("[mmap] modules enumerated=%lu\n", g_mmn);
+
+    {
+        KAPC_STATE apc; NTSTATUS st; SIZE_T sz = sizeImage;
+        KeStackAttachProcess(proc, &apc);
+        st = ZwAllocateVirtualMemory(ZwCurrentProcess(), (PVOID*)&pbase, 0, &sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!NT_SUCCESS(st) || !pbase) {
+            KeUnstackDetachProcess(&apc);
+            KF("[mmap] alloc target fail st=0x%X\n", (ULONG)st);
+            ExFreePoolWithTag(fbuf, 'mmpa');
+            return;
+        }
+        KF("[mmap] mapped at 0x%llX size=0x%llX\n", pbase, (U64)sz);
+        RtlCopyMemory((PVOID)pbase, b, sizeHdr);
+        for (i = 0; i < nsec; i++) {
+            PUCHAR sh = b + secOff + i * 40;
+            ULONG vs = *(ULONG*)(sh + 8), va = *(ULONG*)(sh + 12);
+            ULONG rs = *(ULONG*)(sh + 16), pr = *(ULONG*)(sh + 20);
+            ULONG csz = rs;
+            if (vs && csz > vs) csz = vs;
+            if (csz && pr && (va + csz) <= sizeImage)
+                RtlCopyMemory((PUCHAR)pbase + va, b + pr, csz);
+        }
+        /* relocs */
+        {
+            ULONG relRva = *(ULONG*)(opt + 112 + 5 * 8);
+            ULONG relSz = *(ULONG*)(opt + 112 + 5 * 8 + 4);
+            U64 delta = pbase - imageBase;
+            if (relRva && delta) {
+                PUCHAR r = (PUCHAR)pbase + relRva;
+                PUCHAR rend = r + relSz;
+                while (r + 8 <= rend) {
+                    ULONG pageRva = *(ULONG*)r, blk = *(ULONG*)(r + 4);
+                    ULONG j, cnt;
+                    if (!blk || r + blk > rend) break;
+                    cnt = (blk - 8) / 2;
+                    for (j = 0; j < cnt; j++) {
+                        USHORT e = *(USHORT*)(r + 8 + j * 2);
+                        ULONG type = e >> 12, off = e & 0xFFF;
+                        if (type == 10) {
+                            U64* p = (U64*)((PUCHAR)pbase + pageRva + off);
+                            *p += delta;
+                        } else if (type == 3) {
+                            ULONG* p = (ULONG*)((PUCHAR)pbase + pageRva + off);
+                            *p += (ULONG)delta;
+                        }
+                    }
+                    r += blk;
+                }
+            }
+        }
+        /* imports */
+        {
+            ULONG impRva = *(ULONG*)(opt + 112 + 1 * 8);
+            if (impRva) {
+                PUCHAR imp = (PUCHAR)pbase + impRva;
+                for (;;) {
+                    ULONG oft = *(ULONG*)(imp + 0);
+                    ULONG nameRva = *(ULONG*)(imp + 12);
+                    ULONG ft = *(ULONG*)(imp + 16);
+                    if (!nameRva && !ft) break;
+                    {
+                        PCSTR dllname = (PCSTR)((PUCHAR)pbase + nameRva);
+                        U64 mb = MMModBase(dllname);
+                        if (!mb) KF("[mmap] import module missing %s\n", dllname);
+                        else {
+                            PUCHAR th = (PUCHAR)pbase + (oft ? oft : ft);
+                            ULONG idx;
+                            for (idx = 0; ; idx++) {
+                                U64 tv = *(U64*)(th + idx * 8);
+                                U64 resolved = 0;
+                                if (!tv) break;
+                                if (tv & 0x8000000000000000ULL) {
+                                    resolved = 0;
+                                } else {
+                                    PCSTR fn = (PCSTR)((PUCHAR)pbase + (ULONG)tv + 2);
+                                    resolved = MMResolveExport(mb, fn, 0);
+                                    if (!resolved) KF("[mmap] unresolved %s!%s\n", dllname, fn);
+                                }
+                                if (resolved) *(U64*)((PUCHAR)pbase + ft + idx * 8) = resolved;
+                            }
+                        }
+                    }
+                    imp += 20;
+                }
+            }
+        }
+        /* protect RWX */
+        {
+            PVOID pb = (PVOID)pbase; SIZE_T psz = sizeImage; ULONG oldp = 0;
+            ZwProtectVirtualMemory(ZwCurrentProcess(), &pb, &psz, PAGE_EXECUTE_READWRITE, &oldp);
+        }
+        /* tls callbacks VA (after reloc) */
+        {
+            ULONG tlsRva = *(ULONG*)(opt + 112 + 9 * 8);
+            U64 cbVA = 0;
+            if (tlsRva) cbVA = *(U64*)((PUCHAR)pbase + tlsRva + 24);
+            {
+                UCHAR stub[192]; ULONG slen;
+                PVOID spage = NULL; SIZE_T ssz = 0x1000;
+                slen = MMStub(stub, cbVA, pbase + entryRva);
+                {
+                    NTSTATUS st2 = ZwAllocateVirtualMemory(ZwCurrentProcess(), &spage, 0, &ssz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+                    if (NT_SUCCESS(st2) && spage) {
+                        HANDLE hThread = NULL;
+                        RtlCopyMemory(spage, stub, slen);
+                        st2 = RtlCreateUserThread(ZwCurrentProcess(), NULL, FALSE, 0, NULL, NULL, spage, (PVOID)pbase, &hThread, NULL);
+                        if (hThread) ZwClose(hThread);
+                        KF("[mmap] stub=%p tls=0x%llX stThr=0x%X\n", spage, cbVA, (ULONG)st2);
+                    } else KF("[mmap] stub alloc fail 0x%X\n", (ULONG)st2);
+                }
+            }
+        }
+        KeUnstackDetachProcess(&apc);
+    }
+    ExFreePoolWithTag(fbuf, 'mmpa');
+    K("[mmap] done\n");
+}

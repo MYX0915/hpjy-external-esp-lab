@@ -1,0 +1,29 @@
+# 运行时数据 / dump / 日志
+logs/
+logs_samples/
+*.dmp
+*.bin
+*.log
+*.out
+
+# 编译产物 / 二进制
+bin/
+*.sys
+*.exe
+*.obj
+*.pyd
+*.pyc
+__pycache__/
+drv/mdump_hot.c
+
+# SDK 大文件（只保留小的布局脚本和说明）
+sdk/dump/
+sdk/zip/
+sdk/offsets_live.json
+sdk/offsets_sdk.json
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
