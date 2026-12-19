@@ -166,3 +166,21 @@ esp\overlay.exe --feed C:\ProgramData\sc_feed_demo.bin --render --debug --shot e
 ## 说明
 
 纯内存结构与图形学技术研究，仅在本地自建环境与离线验证中使用；不含任何写内存、注入或修改游戏资源的行为。
+
+---
+
+## 2026-12-19 更新（GWorld 快路径 / DXGI overlay / 外部自瞄）
+
+- docs\45-GWorld静态槽定位与快路径.md — 在 .data 里定位 GWorld 槽（0x19C98A00）的方法与验证链，relocate 从 ~166s → 1.8s
+- docs\46-自动重定位与类地址缓存.md — relocate/ensure_anchors 全流程、class_cache.json、批量读优化
+- docs\47-DXGI-DirectComposition渲染.md — D3D11 flip-model + DirectComposition 透明 overlay（overlay_dx.py）逐项参数与踩坑
+- docs\48-字段修正-倒地-载具-小读取.md — bDying 0x2505 / LiveState 0x1588、载具 mesh 实时位置、33B 小读取
+- docs\49-驱动findq与安全回退.md — findq 命令、gen91 的 0x1E 蓝屏与回退
+- docs\50-外部自瞄.md — 外部 mouse_event 自瞄的目标选择/触发/移动与调试记录
+
+用法：
+
+`powershell
+python -u tools\overlay_dx.py --auto --fps 20 --debug           # DXGI overlay
+python -u tools\overlay_dx.py --auto --fps 30 --aim --aim-key 0x02 --debug   # +自瞄
+`
